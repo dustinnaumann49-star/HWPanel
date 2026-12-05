@@ -12,6 +12,6 @@ pkgbase = hwpanel
 	optdepends = pyside6: graphical user interface and tray icon
 	optdepends = dmidecode: shows the RAM modules
 	source = hwpanel-0.2.0.tar.gz::https://github.com/dustinnaumann49-star/HWPanel/archive/refs/tags/v0.2.0.tar.gz
-	sha256sums = 47c265d47f8596ff1720d56fe399a7d2c84dd30f8b252e67d98b51667235fc0e
+	sha256sums = dded08a8ef802295403e688624a962593a80cf9115b65d1aea98965ec16361a0
 
 pkgname = hwpanel
