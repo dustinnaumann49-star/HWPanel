@@ -80,6 +80,11 @@ class TestSource(unittest.TestCase):
             ok = (stripped.startswith("#") or re.match(r"(say|sayerr)\s+\"", stripped) or stripped.startswith("Comment[de]="))
             self.assertTrue(ok, f"install.sh:{n}: German text outside of say/sayerr: {line!r}")
 
+    def test_profiles_are_not_seeded(self):
+        # the daemon creates the default profiles itself: only it knows whether the graphics card has a performance level
+        self.assertNotIn("profiles.json", "\n".join(l for l in self.text.splitlines() if not l.lstrip().startswith("#")))
+        self.assertFalse((ROOT / "profiles.json").exists(), "the seed file is not used any more")
+
     def test_desktop_entry_has_english_and_german_comment(self):
         self.assertIn("Comment=GPU/CPU monitoring and clock limits", self.text)
         self.assertIn("Comment[de]=GPU/CPU-Überwachung und Taktbegrenzung", self.text)

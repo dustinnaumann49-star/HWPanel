@@ -28,6 +28,7 @@ from hwpaneld import HW, parse_dmidecode, parse_od  # noqa: E402
 OD = "/sys/class/drm/card1/device/pp_od_clk_voltage"
 DEV = "/sys/class/drm/card1/device"
 HWMON = DEV + "/hwmon/hwmon3"
+PERF = DEV + "/power_dpm_force_performance_level"
 CPU = "/sys/devices/system/cpu"
 
 REAL_OD_TEXT = """OD_SCLK:
@@ -459,7 +460,7 @@ class TestApply(Base):
 
 class TestWhitelist(Base):
     def test_blocked_paths(self):
-        for p in (DEV + "/power_dpm_force_performance_level", "/etc/passwd",
+        for p in (DEV + "/pp_power_profile_mode", "/etc/passwd",
                   DEV + "/pp_table", HWMON + "/fan1_target", CPU + "/cpu0/online",
                   HWMON + "/pwm1_max", HWMON + "/pwm1_min", HWMON + "/temp1_input", HWMON + "/pwm2",
                   "/sys/class/drm/card1/device/hwmon/hwmon3/../pp_table"):
@@ -471,6 +472,9 @@ class TestWhitelist(Base):
         for p in (OD + "\n", HWMON + "/pwm1\n", HWMON + "/pwm1_enable\n", HWMON + "/power1_cap\n",
                   CPU + "/cpu3/cpufreq/scaling_max_freq\n", CPU + "/intel_pstate/no_turbo\n",
                   OD + " ", "\n" + OD,
+                  PERF + "\n", PERF + " ", "\n" + PERF, PERF + "_x",
+                  "/sys/class/drm/card٣/device/power_dpm_force_performance_level",
+                  "/sys/class/drm/card1/device/../device/power_dpm_force_performance_level",
                   "/sys/class/drm/card٣/device/pp_od_clk_voltage",
                   CPU + "/cpu٣/cpufreq/scaling_max_freq",
                   HWMON.replace("hwmon3", "hwmon٣") + "/pwm1"):
@@ -479,7 +483,7 @@ class TestWhitelist(Base):
                 self.hw._write(p, "1")
 
     def test_allowed_paths(self):
-        for p in (OD, HWMON + "/power1_cap", CPU + "/cpu3/cpufreq/scaling_max_freq",
+        for p in (OD, PERF, HWMON + "/power1_cap", CPU + "/cpu3/cpufreq/scaling_max_freq",
                   CPU + "/intel_pstate/no_turbo", HWMON + "/pwm1", HWMON + "/pwm1_enable"):
             self.assertTrue(hwpaneld.write_allowed(p), p)
 
@@ -627,6 +631,239 @@ class TestResume(Base):
         self.io.committed = copy.deepcopy(self.io.default)
         self.hw._tick()
         self.assertEqual(self.io.committed["sclk"][1], 2679)
+
+
+class TestPerfLevel(Base):
+    """GPU performance level (power_dpm_force_performance_level): only "auto" and "high"."""
+
+    def setUp(self):
+        super().setUp()
+        self.hw.resume_delay = 0
+        self.hw.save_profile("Fast", {"gpu": {"sclk_max": 2300, "power_cap_w": 150, "perf_level": "high"}, "cpu": {}})
+
+    def level(self):
+        return self.io.files[PERF]
+
+    def gpu_writes(self):
+        return [(p, v.strip()) for p, v in self.io.writes if p in (OD, PERF, HWMON + "/power1_cap")]
+
+    def test_auto_and_high_are_accepted(self):
+        for value in ("high", "auto"):
+            r = self.hw.set_gpu({"perf_level": value})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(self.level(), value)
+            self.assertEqual(r["settings"]["gpu"]["perf_level"], value)
+
+    def test_everything_else_is_rejected_and_nothing_is_written(self):
+        before = len(self.io.writes)
+        for bad in ("low", "manual", "profile_peak", "", "HIGH", "high\n", 1, True, None, ["high"]):
+            with self.assertRaises(ValueError, msg=repr(bad)):
+                self.hw.set_gpu({"perf_level": bad})
+        self.assertEqual(len(self.io.writes), before)
+        self.assertEqual(self.level(), "auto")
+
+    def test_high_from_a_profile_goes_back_to_auto_with_standard(self):
+        r = self.hw.apply_profile("Fast")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((self.level(), r["active_profile"]), ("high", "Fast"))
+        r = self.hw.apply_profile("Standard")
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((self.level(), r["active_profile"]), ("auto", "Standard"))
+
+    def test_a_profile_without_the_setting_goes_back_to_auto(self):
+        self.hw.apply_profile("Fast")
+        self.assertTrue(self.hw.apply_profile("KI")["ok"])
+        self.assertEqual(self.level(), "auto")
+
+    def test_reset_returns_to_auto(self):
+        self.hw.set_gpu({"perf_level": "high"})
+        self.assertTrue(self.hw.reset("gpu")["ok"])
+        self.assertEqual(self.level(), "auto")
+
+    def test_a_new_power_limit_leaves_the_level_alone(self):
+        self.hw.set_gpu({"perf_level": "high"})
+        del self.io.writes[:]
+        self.assertTrue(self.hw.set_gpu({"power_cap_w": 150})["ok"])
+        self.assertEqual(self.level(), "high")
+        self.assertNotIn(PERF, [p for p, _ in self.io.writes])
+
+    def assert_changed_from_auto_and_back(self):
+        writes = self.gpu_writes()
+        self.assertEqual([w for w in writes if w[0] == PERF], [(PERF, "auto"), (PERF, "high")])
+        self.assertEqual((writes[0], writes[-1]), ((PERF, "auto"), (PERF, "high")))
+
+    def test_new_clock_limits_while_high_are_set_from_auto(self):
+        # writing "high" over "high" may change nothing, so the new limit would not reach the forced clocks
+        self.hw.set_gpu({"perf_level": "high"})
+        del self.io.writes[:]
+        self.assertTrue(self.hw.set_gpu({"sclk_max": 2300})["ok"])
+        self.assertEqual(self.level(), "high")
+        self.assert_changed_from_auto_and_back()
+
+    def test_applying_a_high_profile_while_high_goes_through_auto(self):
+        self.hw.apply_profile("Fast")
+        del self.io.writes[:]
+        self.assertTrue(self.hw.apply_profile("Fast")["ok"])
+        self.assert_changed_from_auto_and_back()
+
+    def test_high_comes_back_when_a_new_clock_limit_is_rejected(self):
+        # nothing changed, so the state before has to be restored
+        self.hw.set_gpu({"perf_level": "high"})
+        with mock.patch.object(self.io, "_od_write", side_effect=OSError(errno.EINVAL, "Invalid argument")):
+            r = self.hw.set_gpu({"sclk_max": 2300})
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.level(), "high")
+
+    def test_high_is_written_after_clocks_and_power_limit(self):
+        del self.io.writes[:]
+        self.hw.apply_profile("Fast")
+        writes = self.gpu_writes()
+        self.assertEqual(writes[-1], (PERF, "high"))
+        self.assertEqual([w for w in writes if w[0] == PERF], [(PERF, "high")])
+
+    def test_auto_is_written_before_clocks_and_power_limit(self):
+        self.hw.apply_profile("Fast")
+        del self.io.writes[:]
+        self.hw.apply_profile("KI")
+        self.assertEqual(self.gpu_writes()[0], (PERF, "auto"))
+
+    def test_detection_follows_the_level(self):
+        self.hw.apply_profile("Fast")
+        self.assertEqual(self.hw.status()["active_profile"], "Fast")
+        self.hw.apply_profile("Standard")
+        self.io.files[PERF] = "high"   # another program (GameMode, lactd) changes it
+        self.assertIsNone(self.hw.status()["active_profile"])
+
+    def test_a_change_by_another_program_is_not_overwritten(self):
+        self.hw.apply_profile("Standard")
+        self.io.files[PERF] = "high"
+        del self.io.writes[:]
+        self.hw._tick()
+        self.assertEqual(self.level(), "high")
+        self.assertEqual(self.io.writes, [])
+
+    def test_high_is_applied_again_after_resume(self):
+        self.hw.apply_profile("Fast")
+        self.io.files[PERF] = "auto"
+        with mock.patch.object(HW, "_susp_offset", staticmethod(lambda: self.hw._susp + 10.0)):
+            self.hw._tick()
+        self.assertEqual(self.level(), "high")
+
+    def test_a_readback_mismatch_is_reported(self):
+        write = self.io.write
+        with mock.patch.object(self.io, "write", side_effect=lambda p, v: None if p == PERF else write(p, v)):
+            r = self.hw.set_gpu({"perf_level": "high"})
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["errors"], ["perf_level: expected high, driver reports auto"])
+        self.assertNotIn("perf_level", self.hw.desired["gpu"])
+
+    def test_high_is_not_forced_when_the_limits_could_not_be_set(self):
+        # "high" without the requested clock limit would force the full clocks instead
+        with mock.patch.object(self.io, "_od_write", side_effect=OSError(errno.EINVAL, "Invalid argument")):
+            r = self.hw.apply_profile("Fast")
+        self.assertFalse(r["ok"])
+        self.assertEqual(self.level(), "auto")
+
+    def test_a_rejected_write_is_reported(self):
+        write = self.io.write
+
+        def refuse(path, value):
+            if path == PERF:
+                raise OSError(errno.EINVAL, "Invalid argument")
+            return write(path, value)
+
+        with mock.patch.object(self.io, "write", side_effect=refuse):
+            r = self.hw.set_gpu({"perf_level": "high"})
+        self.assertEqual(r["errors"], ["Performance level: Invalid argument"])
+
+    def test_the_event_names_the_level(self):
+        self.hw.set_gpu({"perf_level": "high"})
+        self.assertEqual(self.hw._events[-1]["text"], "Manual: Performance level high")
+
+    def test_info_lists_the_levels(self):
+        self.assertEqual(self.hw.info()["gpu"]["perf_levels"], ["auto", "high"])
+
+    def test_stopping_the_daemon_takes_back_the_level_it_set(self):
+        self.hw.apply_profile("Fast")
+        self.hw.shutdown()
+        self.assertEqual(self.level(), "auto")
+        self.assertEqual(self.io.committed["sclk"][1], 2300)   # the clock limit stays, as before
+
+    def test_stopping_the_daemon_leaves_a_level_it_did_not_set(self):
+        self.hw.apply_profile("Standard")
+        self.io.files[PERF] = "high"
+        self.hw.shutdown()
+        self.assertEqual(self.level(), "high")
+
+    def test_old_defaults_without_the_key_keep_working(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            old = {"gpu": {"sclk_max": 2679, "mclk_max": 1124, "power_cap_uw": 210000000, "source": "od-reset"},
+                   "cpu": {"governor": "powersave", "epp": "balance_performance", "max_khz": 4200000, "turbo": True}}
+            with open(os.path.join(tmp, "defaults.json"), "w") as f:
+                json.dump(old, f)
+            fake = FakeIO()
+            fake.files[PERF] = "high"
+            hw = HW(fake, tmp, probe_dmi=False)
+            self.assertNotIn("perf_level", hw.defaults["gpu"])   # never taken from the current state
+            r = hw.apply_profile("Standard")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual((fake.files[PERF], r["active_profile"]), ("auto", "Standard"))
+
+
+class TestPerfLevelHardware(unittest.TestCase):
+    """Default profiles of a new installation, and hardware without the file."""
+
+    def new_hw(self, tmp, **change):
+        fake = FakeIO()
+        for path, value in change.items():
+            if value is None:
+                fake.files.pop(path)
+            else:
+                fake.files[path] = value
+        return fake, HW(fake, tmp, probe_dmi=False)
+
+    def test_gaming_gets_high_on_a_new_installation_with_an_amd_gpu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake, hw = self.new_hw(tmp)
+            self.assertEqual(hw.profiles["Gaming"]["gpu"], {"perf_level": "high"})
+            self.assertEqual(hw.profiles["KI"]["gpu"], {"sclk_max": 2300})
+            self.assertTrue(hw.apply_profile("Gaming")["ok"])
+            self.assertEqual(fake.files[PERF], "high")
+
+    def test_without_the_file_everything_else_works(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, hw = self.new_hw(tmp, **{PERF: None})
+            self.assertEqual(hw.profiles["Gaming"]["gpu"], {})
+            self.assertEqual(hw.info()["gpu"]["perf_levels"], [])
+            self.assertIsNone(hw.status()["settings"]["gpu"]["perf_level"])
+            self.assertTrue(hw.set_gpu({"sclk_max": 2300})["ok"])
+            r = hw.apply_profile("KI")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(r["active_profile"], "KI")
+            self.assertTrue(hw.apply_profile("Standard")["ok"])
+            hw.shutdown()
+            with self.assertRaisesRegex(ValueError, "perf_level: not supported"):
+                hw.set_gpu({"perf_level": "high"})
+
+    def test_without_an_amd_gpu_gaming_stays_a_cpu_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            _, hw = self.new_hw(tmp, **{DEV + "/vendor": "0x8086"})
+            self.assertIsNone(hw.gpu)
+            self.assertEqual(hw.profiles["Gaming"]["gpu"], {})
+            r = hw.apply_profile("Gaming")
+            self.assertTrue(r["ok"], r)
+            hw.shutdown()
+
+    def test_existing_profiles_are_not_changed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "profiles.json")
+            text = json.dumps({"Gaming": {"gpu": {}, "cpu": {"epp": "performance"}}})
+            with open(path, "w") as f:
+                f.write(text)
+            _, hw = self.new_hw(tmp)
+            self.assertEqual(hw.profiles["Gaming"]["gpu"], {})
+            with open(path) as f:
+                self.assertEqual(f.read(), text)
 
 
 class TestProfilesAndConfig(Base):

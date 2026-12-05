@@ -85,7 +85,6 @@ chmod -R a+rX "$LIB/locales"
 # Through the link Python finds hwpanel_i18n.py next to the real script (also replaces an older, single file)
 ln -sf "$LIB/hwpanelctl.py" "$BIN"
 install -m 644 hwpanel.service "$UNIT"
-[[ -f "$DATA/profiles.json" ]] || install -m 644 profiles.json "$DATA/profiles.json"
 
 # GUI (window + tray icon)
 if [[ -d gui ]]; then

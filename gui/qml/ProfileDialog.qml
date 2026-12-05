@@ -81,7 +81,7 @@ Popup {
             Text {
                 Layout.fillWidth: true
                 horizontalAlignment: Text.AlignRight
-                text: dlg.tab === 0 ? qsTr("Only values below the default are saved, everything else is set to default.")
+                text: dlg.tab === 0 ? qsTr("Only values that differ from the default are saved, everything else is set to default.")
                                     : qsTr("Without a custom curve the driver automatic controls the fan.")
                 color: Theme.textFaint; font.pixelSize: Theme.fsTiny
                 elide: Text.ElideRight

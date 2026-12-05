@@ -76,10 +76,12 @@ def print_settings(st):
     g, c = st.get("gpu") or {}, st.get("cpu") or {}
     turbo = {True: tr("on"), False: tr("off"), None: "-"}[c.get("turbo")]
     pad = " " * LABEL_WIDTH
-    print(tr("Settings").ljust(LABEL_WIDTH)
-          + tr("GPU max {sclk} MHz, VRAM max {mclk} MHz (LACT: {lact}), power {power} W",
-               sclk=v(g.get("sclk_max")), mclk=v(g.get("mclk_max")),
-               lact=v(g.get("mclk_max") and g["mclk_max"] * 2), power=v(g.get("power_cap_w"))))
+    gpu = tr("GPU max {sclk} MHz, VRAM max {mclk} MHz (LACT: {lact}), power {power} W",
+             sclk=v(g.get("sclk_max")), mclk=v(g.get("mclk_max")),
+             lact=v(g.get("mclk_max") and g["mclk_max"] * 2), power=v(g.get("power_cap_w")))
+    if g.get("perf_level"):   # missing on cards without the file and with an older daemon
+        gpu += ", " + tr("performance level {level}", level=g["perf_level"])
+    print(tr("Settings").ljust(LABEL_WIDTH) + gpu)
     print(pad + tr("CPU max {mhz} MHz, turbo {turbo}, EPP {epp}, governor {governor}",
                    mhz=v(c.get("max_mhz")), turbo=turbo, epp=v(c.get("epp")), governor=v(c.get("governor"))))
     fan = st.get("fan")
@@ -129,6 +131,8 @@ def print_info(i):
         print(tr("GPU   {card}   Limits: GPU clock {sclk} MHz, VRAM clock {mclk} MHz (LACT: {lact}), power {power} W",
                  card=i["gpu"]["card"], sclk=rng("sclk_max"), mclk=rng("mclk_max"),
                  lact=rng("mclk_max", 2), power=rng("power_cap_w")))
+        if i["gpu"].get("perf_levels"):
+            print("      " + tr("Performance levels: {levels}", levels=", ".join(i["gpu"]["perf_levels"])))
     c = i["cpu"]
     cl = L.get("cpu", {}).get("max_mhz")
     if cl:
@@ -181,6 +185,8 @@ def gpu_flags(p):
     p.add_argument("--sclk", type=int, metavar="MHZ", help=tr("GPU maximum clock"))
     p.add_argument("--mclk", type=int, metavar="MHZ", help=tr("VRAM maximum clock (sysfs value, LACT shows double)"))
     p.add_argument("--power", type=int, metavar="W", help=tr("power limit"))
+    p.add_argument("--perf-level", choices=["auto", "high"],
+                   help=tr("GPU performance level: high keeps the clocks up (more power draw and heat)"))
 
 
 def cpu_flags(p):
@@ -199,7 +205,7 @@ def fan_flags(p, prefix=""):
 
 def gpu_values(a):
     return {k: x for k, x in (("sclk_max", a.sclk), ("mclk_max", a.mclk),
-                              ("power_cap_w", a.power)) if x is not None}
+                              ("power_cap_w", a.power), ("perf_level", a.perf_level)) if x is not None}
 
 
 def cpu_values(a):

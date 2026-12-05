@@ -67,7 +67,7 @@ class DemoClient:
         self.hw.ram_modules = hwpaneld.parse_dmidecode(DMI)
         self.hw.resume_delay = 0
         # Example profiles for the demo only; in real operation the curves are created by the user
-        self.hw.save_profile("Gaming", {"gpu": {}, "cpu": {"epp": "performance"},
+        self.hw.save_profile("Gaming", {"gpu": {"perf_level": "high"}, "cpu": {"epp": "performance"},
                                         "fan": {"sensor": "edge", "curve": [[30, 40], [50, 55], [65, 70], [80, 90]]}})
         self.hw.save_profile("KI", {"gpu": {"sclk_max": 2300}, "cpu": {},
                                     "fan": {"sensor": "edge", "curve": [[30, 40], [50, 50], [70, 70], [80, 80]]}})

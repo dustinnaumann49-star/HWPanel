@@ -28,11 +28,14 @@ import traceback
 
 from hwpanel_i18n import Msg, MsgError
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 DATA_DIR = "/var/lib/hwpanel"
 SOCKET_PATH = "/run/hwpanel/hwpanel.sock"
 
-GPU_KEYS = ("sclk_max", "mclk_max", "power_cap_w")
+GPU_KEYS = ("sclk_max", "mclk_max", "power_cap_w", "perf_level")
+# AMD performance level: "auto" lets the driver regulate (default), "high" forces the highest clock states.
+# The other levels of the driver (low, manual, profile_*) are deliberately not offered.
+PERF_LEVELS = ("auto", "high")
 CPU_KEYS = ("max_mhz", "turbo", "epp", "governor")
 BUILTIN = "Standard"
 
@@ -55,6 +58,7 @@ DEFAULT_PROFILES = {
 
 ALLOWED_WRITE = [re.compile(p, re.ASCII) for p in (
     r"/sys/class/drm/card\d+/device/pp_od_clk_voltage",
+    r"/sys/class/drm/card\d+/device/power_dpm_force_performance_level",
     r"/sys/class/drm/card\d+/device/hwmon/hwmon\d+/power1_cap",
     r"/sys/class/drm/card\d+/device/hwmon/hwmon\d+/(pwm1|pwm1_enable)",
     r"/sys/devices/system/cpu/cpu\d+/cpufreq/(scaling_max_freq|scaling_governor|energy_performance_preference)",
@@ -234,6 +238,7 @@ class Gpu:
         self.dev = dev
         self.hwmon = hwmon
         self.od = dev + "/pp_od_clk_voltage"
+        self.perf = dev + "/power_dpm_force_performance_level"
         self.card = dev.split("/")[-2]
 
     def hw(self, name):
@@ -422,6 +427,9 @@ class HW:
         p = self._load_json("profiles.json", None)
         if p is None:
             p = json.loads(json.dumps(DEFAULT_PROFILES))
+            if self.perf_supported():
+                # only with such a card: other systems reject a profile with GPU settings, Gaming stays CPU-only there
+                p["Gaming"]["gpu"]["perf_level"] = "high"
             self._save_json("profiles.json", p)
         clean = {}
         for name, s in p.items():
@@ -491,6 +499,14 @@ class HW:
         L = self.limits()["gpu"]
         out = {}
         for k, val in v.items():
+            if k == "perf_level":
+                if not self.perf_supported():
+                    raise MsgError("{key}: not supported", key=k)
+                if val not in PERF_LEVELS:
+                    raise MsgError("{key}='{value}' is invalid, allowed: {allowed}", key=k, value=val,
+                                   allowed=list(PERF_LEVELS))
+                out[k] = val
+                continue
             n = self._as_int(val, k)
             lim = L.get(k)
             if not lim:
@@ -533,6 +549,10 @@ class HW:
                                    allowed=opts or Msg("nothing"))
                 out[k] = val
         return out
+
+    def perf_supported(self):
+        g = self.gpu
+        return bool(g and self.io.exists(g.perf))
 
     def fan_supported(self):
         g = self.gpu
@@ -608,6 +628,15 @@ class HW:
             cmds.append(f"s 1 {v['sclk_max']}")
         if "mclk_max" in v:
             cmds.append(f"m 1 {v['mclk_max']}")
+        # The default of the performance level is always "auto", never the state found at the first start.
+        level = v.get("perf_level", "auto" if reset and self.perf_supported() else None)
+        # Writing "high" while "high" is set may change nothing, so new clock limits would not reach the forced
+        # clocks: leave "high" for the change. If the level was not part of the request, it comes back in any case.
+        leave_high = bool(cmds) and level != "auto" and self.perf_supported() and self._read(g.perf) == "high"
+        restore_high = leave_high and level is None
+        if level == "auto" or leave_high:
+            errs += self._apply_perf_level("auto")   # "auto" first, then clocks and power limit
+        before_limits = len(errs)
         if cmds:
             cmds.append("c")
             for c in cmds:
@@ -647,7 +676,22 @@ class HW:
                                     expected=int(want) // 1_000_000, actual=int(got) // 1_000_000))
             except OSError as e:
                 errs.append(Msg("Power limit: {reason}", reason=_fmt(e)))
+        # "high" last. If it was asked for, only when the limits could be set: without them it would force the full clocks
+        if restore_high or (level == "high" and len(errs) == before_limits):
+            errs += self._apply_perf_level("high")
         return errs
+
+    def _apply_perf_level(self, level):
+        """Writes the performance level and reads it back. Returns a list of error messages."""
+        try:
+            self._write(self.gpu.perf, level + "\n")
+        except OSError as e:
+            return [Msg("Performance level: {reason}", reason=_fmt(e))]
+        got = self._read(self.gpu.perf)
+        if got != level:
+            return [Msg("{key}: expected {expected}, driver reports {actual}", key="perf_level",
+                        expected=level, actual=got)]
+        return []
 
     def _apply_cpu(self, v, reset):
         errs, notes = [], []
@@ -851,6 +895,17 @@ class HW:
             if self._fan["manual"]:
                 self._fan_release(Msg("Fan: daemon stopped, automatic"))
 
+    def shutdown(self):
+        """When the daemon exits: fan back to automatic, and a performance level set by HWPanel back to "auto".
+
+        Clock and power limits stay: they only restrict the card. A forced "high" would keep it at full
+        clocks with nothing left that could show or change it. A level set by another program is left alone."""
+        self.fan_shutdown()
+        with self.lock:
+            if self.desired["gpu"].get("perf_level") == "high" and self.perf_supported():
+                for e in self._apply_perf_level("auto"):
+                    log(f"Daemon exit: {e}")
+
     def fan_status(self):
         st, g = self._fan, self.gpu
         cfg = st["cfg"]
@@ -889,7 +944,8 @@ class HW:
         g, c = s.get("gpu") or {}, s.get("cpu") or {}
         gpu = {"sclk_max": g.get("sclk_max", dg.get("sclk_max")),
                "mclk_max": g.get("mclk_max", dg.get("mclk_max")),
-               "power_cap_w": g.get("power_cap_w", (dg.get("power_cap_uw") or 0) // 1_000_000 or None)}
+               "power_cap_w": g.get("power_cap_w", (dg.get("power_cap_uw") or 0) // 1_000_000 or None),
+               "perf_level": g.get("perf_level", "auto") if self.perf_supported() else None}
         cpu = {"max_mhz": c.get("max_mhz", (dc.get("max_khz") or 0) // 1000 or None),
                "turbo": c.get("turbo", True), "epp": c.get("epp", dc.get("epp")),
                "governor": c.get("governor", dc.get("governor"))}
@@ -897,9 +953,12 @@ class HW:
 
     @staticmethod
     def _gpu_close(key, have, want):
-        """Comparison with the driver's rounding tolerance (clock 1 %, at least 10 MHz; power limit 1 W)."""
+        """Comparison with the driver's rounding tolerance (clock 1 %, at least 10 MHz; power limit 1 W).
+        The performance level is a word and has to match exactly."""
         if have is None:
             return False
+        if isinstance(want, str):
+            return have == want
         tol = 1 if key == "power_cap_w" else max(10, want * 0.01)
         return abs(have - want) <= tol
 
@@ -937,6 +996,7 @@ class HW:
         return {"sclk_max": lambda: Msg("GPU clock {value}", value=value),
                 "mclk_max": lambda: Msg("VRAM clock {value}", value=value),
                 "power_cap_w": lambda: Msg("Power limit {value}", value=value),
+                "perf_level": lambda: Msg("Performance level {value}", value=value),
                 "max_mhz": lambda: Msg("CPU clock {value}", value=value),
                 "turbo": lambda: Msg("Turbo {value}", value=value),
                 "epp": lambda: Msg("EPP {value}", value=value),
@@ -1092,7 +1152,8 @@ class HW:
         od = parse_od(self._read(g.od) or "")
         cap = self._num(g.hw("power1_cap"), 1e6)
         return {"sclk_max": od["sclk"].get(1), "mclk_max": od["mclk"].get(1),
-                "power_cap_w": round(cap) if cap is not None else None}
+                "power_cap_w": round(cap) if cap is not None else None,
+                "perf_level": self._read(g.perf)}
 
     def settings_snapshot(self):
         return {"gpu": self.gpu_settings(), "cpu": self.cpu_settings(), "fan": self._fan["cfg"]}
@@ -1138,7 +1199,7 @@ class HW:
             "vram_used_mib": _rnd(n(g.dev + "/mem_info_vram_used", mib), 0),
             "vram_total_mib": _rnd(n(g.dev + "/mem_info_vram_total", mib), 0),
             "gtt_used_mib": _rnd(n(g.dev + "/mem_info_gtt_used", mib), 0),
-            "perf_level": self._read(g.dev + "/power_dpm_force_performance_level"),
+            "perf_level": self._read(g.perf),
         }
 
     def _status_cpu(self):
@@ -1190,7 +1251,8 @@ class HW:
             "version": VERSION,
             "gpu": None if not g else {
                 "card": g.card, "has_od": self.io.exists(g.od),
-                "mclk_effective_factor": 2, "defaults": self.defaults.get("gpu")},
+                "mclk_effective_factor": 2, "defaults": self.defaults.get("gpu"),
+                "perf_levels": list(PERF_LEVELS) if self.perf_supported() else []},
             "cpu": {"model": model, "threads": len(self.cpu_dirs),
                     "driver": self._read(self.cpu_dirs[0] + "/scaling_driver") if self.cpu_dirs else None,
                     "governors": self._options("scaling_available_governors"),
@@ -1428,7 +1490,7 @@ def main():
         srv.serve_forever()
     finally:
         hw._stop.set()
-        hw.fan_shutdown()
+        hw.shutdown()
         srv.server_close()
         try:
             os.unlink(SOCKET_PATH)

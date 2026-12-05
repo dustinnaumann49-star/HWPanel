@@ -29,13 +29,13 @@ The screenshots show simulated demo data from `tests/demo_client.py` (an emulate
 
 ## Status
 
-Version 0.1.0. Developed and tested on a single system (see [Tested with](#tested-with)). The socket protocol and the files in `/var/lib/hwpanel/` may still change.
+Version 0.2.0. Developed and tested on a single system (see [Tested with](#tested-with)). The socket protocol and the files in `/var/lib/hwpanel/` may still change.
 
 ## Important
 
 This project is maintained in my spare time. I answer and fix issues as best I can, without fixed times or promises. Use it at your own risk, and test it before relying on it on a system that matters.
 
-hwpanel changes hardware settings (GPU and CPU clocks, power limit, fan speed). It rejects values above the driver defaults, never changes the voltage, and protects the fan with safety rules and a fallback to the driver's automatic mode (see [Fan control](#fan-control) and [Limits and behavior](#limits-and-behavior)). It has an automated test suite on emulated hardware and runs on my own machine, but other hardware or configurations can still behave unexpectedly. Please report problems with logs and system information (see [Support and contributing](#support-and-contributing)).
+hwpanel changes hardware settings (GPU and CPU clocks, power limit, GPU performance level, fan speed). It rejects values above the driver defaults, never changes the voltage, and protects the fan with safety rules and a fallback to the driver's automatic mode (see [Fan control](#fan-control) and [Limits and behavior](#limits-and-behavior)). It has an automated test suite on emulated hardware and runs on my own machine, but other hardware or configurations can still behave unexpectedly. Please report problems with logs and system information (see [Support and contributing](#support-and-contributing)).
 
 ## Requirements
 
@@ -52,6 +52,7 @@ Other graphics cards (e.g. RDNA 3 and newer), `amd-pstate`, older systemd versio
 The automated tests (on emulated hardware) run in GitHub Actions on Python 3.8 and several newer versions up to 3.14.
 The Arch package (`packaging/arch`) was installed, started and used on this system, including the access through the group `hwpanel`.
 On this system the fan fallback to automatic was also tried live, after a hard kill of the daemon and after freezing it (systemd watchdog); see [Diagnostics](#diagnostics).
+The GPU performance level was tried on this card with kernel 7.3: profiles switched it between `high` and `auto`, and a GPU clock limit was kept together with `high` under load, also when it was lowered while `high` was set. At idle the card drew about 38 W with `high` and about 9 W with `auto`. That `high` is set again after suspend/resume has only been tested on emulated hardware.
 
 ## Installation (fish/bash)
 
@@ -105,6 +106,7 @@ hwpanelctl status -w                  # live view
 hwpanelctl info                       # limits, defaults, profiles
 hwpanelctl gpu --sclk 2300            # GPU maximum clock (MHz)
 hwpanelctl gpu --mclk 1000 --power 180
+hwpanelctl gpu --perf-level high      # keep the GPU clocks up ('auto' hands them back to the driver)
 hwpanelctl cpu --max-mhz 3500 --turbo off --epp power
 hwpanelctl reset [gpu|cpu|fan|all]    # back to defaults
 hwpanelctl fan curve 30:40,50:55,80:90        # custom fan curve (°C:%), sensor edge
@@ -125,8 +127,12 @@ Note on the VRAM clock: `--mclk` takes the sysfs value (e.g. 1124). LACT shows d
 A profile defines the complete state: everything that is not listed is set to the default.
 
 - `Standard` (built in; the English GUI shows it as "Default"): everything back to default.
-- `Gaming`: GPU and CPU at default clocks, CPU EPP `performance`.
+- `Gaming`: GPU and CPU at default clocks, CPU EPP `performance`. On a new installation with an AMD card that has a performance level, also GPU performance level `high`.
 - `KI` (German for "AI"): GPU maximum clock 2300 MHz, the rest default.
+
+A profile can set the performance level of an AMD card to `high` (GUI: "Performance level" in the GPU column, CLI: `--perf-level high`). Applying `Standard` or a profile without this setting switches back to `auto`.
+
+If you installed hwpanel before this setting existed, your profiles are not changed. To use it in `Gaming`, edit that profile in the GUI, choose "High" and save; its other settings stay. (`hwpanelctl save` replaces the whole profile with only the options you give.) Version 0.1.0 does not know this setting: it ignores profiles that contain it and removes them from the file the next time a profile is saved or deleted. Keep a copy of `profiles.json` before going back.
 
 Profiles are stored in `/var/lib/hwpanel/profiles.json`. After suspend/resume the last applied values are applied again.
 The shipped profiles `Gaming` and `KI` contain no fan curve (automatic). Create your own curves in the GUI: edit a profile, tab "Fan".
@@ -148,9 +154,12 @@ The shipped profiles `Gaming` and `KI` contain no fan curve (automatic). Create 
 
 - Values above the default are rejected (GPU clock, VRAM clock, power limit, CPU clock). The voltage is never changed.
 - After every write the daemon reads the value back and reports deviations as errors.
+- GPU performance level (`power_dpm_force_performance_level`): only `auto` (the driver regulates, the default) and `high` (the clocks are forced to the highest level). `high` is not overclocking and does not change the voltage, but the card draws more power and gets warmer, also when it has little to do. The other levels of the driver (`low`, `manual`, `profile_*`) are not offered. `high` is written after clock and power limits, and not at all if those could not be set. If clock limits change while the card is on `high`, hwpanel switches to `auto` for the change and back afterwards.
+- The active profile is detected from the actual state, so a level changed by another program shows up there. hwpanel does not keep writing it back; only after suspend/resume the last applied values are applied again.
+- When the daemon is stopped (`systemctl stop`, shutdown, update), it sets a `high` that it had set itself back to `auto`; clock and power limits stay. After a crash or a hard kill the level stays until you apply a profile or reboot. After a reboot it is `auto`, unless the profile applied at system start sets it.
 - RAM: display only.
 - Fan: only via a curve with protection rules (see above), never `pwm1_enable=0` (the fan-off/full-speed mode is never written).
-- Conflicts: `lactd` and `power-profiles-daemon` can change the same values.
+- Conflicts: `lactd`, `power-profiles-daemon` and GameMode can change the same values (GameMode can write the performance level when its GPU optimisations are enabled).
 
 ## Known limitations
 
