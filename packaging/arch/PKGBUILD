@@ -14,7 +14,7 @@ optdepends=('pyside6: graphical user interface and tray icon'
             'dmidecode: shows the RAM modules')
 install=hwpanel.install
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
-sha256sums=('47c265d47f8596ff1720d56fe399a7d2c84dd30f8b252e67d98b51667235fc0e')
+sha256sums=('dded08a8ef802295403e688624a962593a80cf9115b65d1aea98965ec16361a0')
 
 package() {
     cd "HWPanel-$pkgver"
