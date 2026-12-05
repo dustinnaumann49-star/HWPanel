@@ -28,7 +28,7 @@ import traceback
 
 from hwpanel_i18n import Msg, MsgError
 
-VERSION = "0.1.0"
+VERSION = "0.2.0"
 DATA_DIR = "/var/lib/hwpanel"
 SOCKET_PATH = "/run/hwpanel/hwpanel.sock"
 

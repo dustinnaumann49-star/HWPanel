@@ -29,7 +29,7 @@ The screenshots show simulated demo data from `tests/demo_client.py` (an emulate
 
 ## Status
 
-Version 0.1.0. Developed and tested on a single system (see [Tested with](#tested-with)). The socket protocol and the files in `/var/lib/hwpanel/` may still change.
+Version 0.2.0. Developed and tested on a single system (see [Tested with](#tested-with)). The socket protocol and the files in `/var/lib/hwpanel/` may still change.
 
 ## Important
 

@@ -29,7 +29,7 @@ Die Bilder zeigen simulierte Demo-Daten aus `tests/demo_client.py` (eine nachgeb
 
 ## Status
 
-Version 0.1.0. Entwickelt und getestet auf einem einzigen System (siehe [Getestet mit](#getestet-mit)). Das Socket-Protokoll und die Dateien in `/var/lib/hwpanel/` können sich noch ändern.
+Version 0.2.0. Entwickelt und getestet auf einem einzigen System (siehe [Getestet mit](#getestet-mit)). Das Socket-Protokoll und die Dateien in `/var/lib/hwpanel/` können sich noch ändern.
 
 ## Wichtig
 
