@@ -120,7 +120,10 @@ class FanEditorTests(unittest.TestCase):
     # ---- Helpers
 
     def pts(self):
-        return [[int(a), int(b)] for a, b in self.win.property("pts")]
+        value = self.win.property("pts")
+        if hasattr(value, "toVariant"):   # PySide6 6.12.1 returns a JavaScript value for a "var" property
+            value = value.toVariant()
+        return [[int(a), int(b)] for a, b in value]
 
     def pos(self, t, p):
         x = self.ed.property("pL") + (t - self.ed.property("tMin")) / (self.ed.property("tMax") - self.ed.property("tMin")) * self.ed.property("pw")
