@@ -96,6 +96,13 @@ Item {
                     BarMeter { Layout.fillWidth: true; label: "VRAM"
                         valueText: Fmt.gib(page.g.vram_used_mib) + " / " + Fmt.gib(page.g.vram_total_mib) + " GiB"
                         fraction: (page.g.vram_used_mib || 0) / (page.g.vram_total_mib || 1) }
+                    Text {
+                        readonly property string level: Fmt.get(page.st, ["gpu", "perf_level"], "")
+                        Layout.fillWidth: true
+                        visible: level !== ""   // the card has no such setting, or the daemon is older
+                        text: qsTr("Performance level %1").arg(Fmt.perfLabel(level))
+                        color: Theme.textFaint; font.pixelSize: Theme.fsSmall; elide: Text.ElideRight
+                    }
                 }
             }
 

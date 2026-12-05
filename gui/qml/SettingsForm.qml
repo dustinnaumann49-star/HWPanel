@@ -13,6 +13,7 @@ Item {
     property real sclk: 0
     property real mclk: 0
     property real power: 0
+    property string perfLevel: "auto"   // GPU performance level; "" = set by another program, left alone
     property real maxMhz: 0
     property bool turbo: true
     property string epp: ""
@@ -22,6 +23,8 @@ Item {
     readonly property var cpuInfo: Fmt.get(backend.info, ["cpu"], ({}))
     readonly property string defEpp: Fmt.get(cpuInfo, ["defaults", "epp"], "")
     readonly property string defGov: Fmt.get(cpuInfo, ["defaults", "governor"], "")
+    readonly property var perfLevels: Fmt.get(backend.info, ["gpu", "perf_levels"], [])   // empty: not supported
+    readonly property bool perfSupported: perfLevels.length > 0
 
     function limit(group, key) { return Fmt.get(lim, [group, key], null) }
     function lo(group, key) { var l = limit(group, key); return l ? l[0] : 0 }
@@ -31,6 +34,7 @@ Item {
         sclk = hi("gpu", "sclk_max")
         mclk = hi("gpu", "mclk_max")
         power = hi("gpu", "power_cap_w")
+        perfLevel = "auto"
         maxMhz = hi("cpu", "max_mhz")
         turbo = true
         epp = defEpp
@@ -42,6 +46,7 @@ Item {
         if (g.sclk_max !== undefined) sclk = g.sclk_max
         if (g.mclk_max !== undefined) mclk = g.mclk_max
         if (g.power_cap_w !== undefined) power = g.power_cap_w
+        if (g.perf_level !== undefined) perfLevel = g.perf_level
         if (c.max_mhz !== undefined) maxMhz = c.max_mhz
         if (c.turbo !== undefined) turbo = c.turbo
         if (c.epp !== undefined) epp = c.epp
@@ -54,6 +59,7 @@ Item {
         if (g.sclk_max) sclk = g.sclk_max
         if (g.mclk_max) mclk = g.mclk_max
         if (g.power_cap_w) power = g.power_cap_w
+        if (g.perf_level) perfLevel = perfLevels.indexOf(g.perf_level) >= 0 ? g.perf_level : ""
         if (c.max_mhz) maxMhz = c.max_mhz
         if (c.turbo !== undefined && c.turbo !== null) turbo = c.turbo
         if (c.epp) epp = c.epp
@@ -65,6 +71,7 @@ Item {
         if (limit("gpu", "sclk_max") && (all || sclk < hi("gpu", "sclk_max"))) d.sclk_max = Math.round(sclk)
         if (limit("gpu", "mclk_max") && (all || mclk < hi("gpu", "mclk_max"))) d.mclk_max = Math.round(mclk)
         if (limit("gpu", "power_cap_w") && (all || power < hi("gpu", "power_cap_w"))) d.power_cap_w = Math.round(power)
+        if (perfSupported && perfLevel && (all || perfLevel !== "auto")) d.perf_level = perfLevel
         return d
     }
     function cpuValues(all) {
@@ -113,6 +120,20 @@ Item {
                 enabled: f.limit("gpu", "power_cap_w") !== null
                 note: f.power >= f.hi("gpu", "power_cap_w") ? qsTr("Default") : ""
                 onMoved: (v) => f.power = v
+            }
+            HelpLabel {
+                text: qsTr("Performance level")
+                opacity: f.perfSupported ? 1 : 0.4
+                hint: qsTr("<b>Performance level of the graphics card.</b> “High” keeps the clocks up. That can help against stutter in games, but increases power draw and heat. It does not overclock.")
+            }
+            ChoiceRow {
+                objectName: "perfRow"
+                Layout.fillWidth: true
+                kind: "perf"
+                options: f.perfSupported ? f.perfLevels : ["auto", "high"]
+                current: f.perfLevel
+                enabled: f.perfSupported
+                onPicked: (v) => f.perfLevel = v
             }
         }
 

@@ -3,6 +3,7 @@
 
 """Interaction test for the fan curve editor (QML, offscreen, simulated mouse events)."""
 
+import json
 import os
 import sys
 import tempfile
@@ -14,13 +15,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 os.environ.setdefault("QT_QUICK_BACKEND", "software")
 HERE = Path(__file__).resolve().parent
 QML_DIR = HERE.parent / "gui" / "qml"
+sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parent))
 sys.path.insert(0, str(HERE.parent / "gui"))
 
 try:
-    from PySide6.QtCore import QCoreApplication, QMetaObject, QObject, QPoint, QPointF, Qt, QUrl, Q_ARG
+    from PySide6.QtCore import Property, QCoreApplication, QMetaObject, QObject, QPoint, QPointF, Qt, QUrl, Q_ARG, Signal
     from PySide6.QtGui import QGuiApplication
-    from PySide6.QtQml import QQmlApplicationEngine
+    from PySide6.QtQml import QQmlApplicationEngine, QQmlEngine, QQmlExpression
     from PySide6.QtQuick import QQuickWindow
     from PySide6.QtTest import QTest
     from PySide6.QtWidgets import QApplication
@@ -30,7 +32,9 @@ except ImportError:  # pragma: no cover
 
 if HAVE_QT:   # Errors in the project modules should stand out and not end up as "skipped"
     import hwpanel_i18n as i18n
+    from demo_client import DemoClient
     from language import Language
+    from test_hwpaneld import PERF
 
 WRAPPER = """
 import QtQuick
@@ -74,6 +78,19 @@ Window {
         HelpLabel { objectName: "help"; text: "Turbo Boost"; hint: "<b>Erklärung.</b> Text" }
         HelpLabel { objectName: "help_short"; text: "Kurz"; hint: "Deutsch" }
     }
+}
+"""
+
+
+FORM_WRAPPER = """
+import QtQuick
+import QtQuick.Window
+import "%s"
+import "%s/Fmt.js" as Fmt
+
+Window {
+    width: 920; height: 700; visible: true
+    SettingsForm { id: form; objectName: "form"; x: 20; y: 20; width: 880 }
 }
 """
 
@@ -370,6 +387,168 @@ class HintTests(unittest.TestCase):
         self.assertEqual(len(tips), 1)
         self.assertTrue(tips[0].property("visible"))
         self.assertIn("Erklärung", tips[0].property("text"))
+
+
+if HAVE_QT:
+    class FakeBackend(QObject):
+        """What the settings form reads from the backend, filled with answers of the demo daemon."""
+        infoChanged = Signal()
+        statusChanged = Signal()
+
+        def __init__(self):
+            super().__init__()
+            self._info, self._status = {}, {}
+
+        def put(self, info, status):
+            self._info, self._status = info, status
+            self.infoChanged.emit()
+            self.statusChanged.emit()
+
+        info = Property("QVariantMap", lambda self: self._info, notify=infoChanged)
+        status = Property("QVariantMap", lambda self: self._status, notify=statusChanged)
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class PerfLevelFormTests(unittest.TestCase):
+    """Choice of the GPU performance level in the form of "Manual" and the profile editor."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.app = QApplication.instance() or QApplication(sys.argv[:1])
+        cls.client = DemoClient(duration=5)
+        cls.backend = FakeBackend()
+        cls.tmp = tempfile.TemporaryDirectory()
+        path = Path(cls.tmp.name) / "form_wrapper.qml"
+        url = QUrl.fromLocalFile(str(QML_DIR)).toString()
+        path.write_text(FORM_WRAPPER % (url, url), encoding="utf-8")
+        cls.engine = QQmlApplicationEngine()
+        cls.engine.rootContext().setContextProperty("backend", cls.backend)
+        cls.engine.load(QUrl.fromLocalFile(str(path)))
+        assert cls.engine.rootObjects(), "Wrapper QML could not be loaded"
+        cls.win = cls.engine.rootObjects()[0]
+        cls.language = Language(env={"LANG": "de_DE.UTF-8"})
+        pump(0.5)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.win.close()
+        cls.language.close()
+        i18n.set_language("en")
+        cls.client.close()
+        cls.tmp.cleanup()
+
+    def setUp(self):
+        self.switch_language("de")
+        self.feed()
+        self.js("form.loadDefaults()")
+
+    # ---- Helpers
+
+    def feed(self, level="auto", supported=True):
+        """Answers of the daemon for a card with the given level, or without the file."""
+        if supported:
+            self.client.io.files[PERF] = level
+        else:
+            self.client.io.files.pop(PERF, None)
+        self.backend.put(self.client.call({"cmd": "info"}), self.client.call({"cmd": "status"}))
+        pump(0.1)
+
+    def switch_language(self, code):
+        self.language.setLanguage(code)
+        self.language.retranslate(self.win)
+        pump(0.1)
+
+    def js(self, code):
+        """Evaluates a JavaScript expression in the wrapper and returns its value (via JSON)."""
+        expr = QQmlExpression(QQmlEngine.contextForObject(self.win), self.win,
+                              "JSON.stringify((function() { return %s })())" % code)
+        result = expr.evaluate()
+        self.assertFalse(expr.hasError(), expr.error().toString())
+        value = result[0] if isinstance(result, tuple) else result
+        return json.loads(value) if value else None
+
+    def level(self):
+        return self.js("form.perfLevel")
+
+    def values(self, all_values):
+        return self.js("form.gpuValues(%s)" % ("true" if all_values else "false"))
+
+    def buttons(self):
+        row = self.win.findChild(QObject, "perfRow")
+        self.assertIsNotNone(row, "the row for the performance level is missing")
+        return {b.property("text"): b for b in walk(row) if b.property("hint") is not None}
+
+    def click(self, item):
+        c = item.mapToScene(QPointF(item.width() / 2, item.height() / 2))
+        QTest.mouseClick(self.win, Qt.LeftButton, Qt.NoModifier, QPoint(round(c.x()), round(c.y())))
+        pump(0.2)
+
+    # ---- Tests
+
+    def test_default_is_automatic_and_not_saved_in_profiles(self):
+        self.assertEqual(self.level(), "auto")
+        self.assertEqual(self.values(True)["perf_level"], "auto")
+        self.assertEqual(self.values(False), {})
+
+    def test_a_profile_with_high_is_loaded_and_saved(self):
+        self.js("form.loadProfile({gpu: {perf_level: 'high'}})")
+        self.assertEqual(self.level(), "high")
+        self.assertEqual(self.values(False), {"perf_level": "high"})
+        self.js("form.loadProfile({gpu: {sclk_max: 2300}})")
+        self.assertEqual(self.level(), "auto")
+        self.assertEqual(self.values(False), {"sclk_max": 2300})
+
+    def test_current_values_follow_the_card(self):
+        self.feed("high")
+        self.js("form.loadCurrent()")
+        self.assertEqual(self.level(), "high")
+        self.assertEqual(self.values(True)["perf_level"], "high")
+
+    def test_a_level_set_by_another_program_is_left_alone(self):
+        self.feed("manual")
+        self.js("form.loadCurrent()")
+        self.assertEqual(self.level(), "")
+        self.assertNotIn("perf_level", self.values(True))
+        self.assertEqual([b.property("active") for b in self.buttons().values()], [False, False])
+
+    def test_the_buttons_choose_the_level(self):
+        buttons = self.buttons()
+        self.assertEqual(list(buttons), ["Automatisch", "Hoch"])
+        self.assertTrue(all(b.property("hint") for b in buttons.values()))
+        self.assertTrue(buttons["Automatisch"].property("active"))
+        self.click(buttons["Hoch"])
+        self.assertEqual(self.level(), "high")
+        self.assertTrue(self.buttons()["Hoch"].property("active"))
+
+    def test_the_labels_follow_the_language(self):
+        self.switch_language("en")
+        self.assertEqual(list(self.buttons()), ["Automatic", "High"])
+
+    def test_disabled_without_support(self):
+        self.feed(supported=False)
+        self.js("form.loadProfile({gpu: {perf_level: 'high'}})")
+        self.assertFalse(any(b.property("enabled") for b in self.buttons().values()))
+        self.assertNotIn("perf_level", self.values(True))
+        self.assertNotIn("perf_level", self.values(False))
+
+    def test_an_older_daemon_without_the_function(self):
+        info = self.client.call({"cmd": "info"})
+        del info["gpu"]["perf_levels"]
+        status = self.client.call({"cmd": "status"})
+        del status["settings"]["gpu"]["perf_level"]
+        self.backend.put(info, status)
+        pump(0.1)
+        self.js("form.loadCurrent()")
+        self.assertFalse(any(b.property("enabled") for b in self.buttons().values()))
+        self.assertNotIn("perf_level", self.values(True))
+
+    def test_profile_descriptions_name_the_level(self):
+        self.assertEqual(self.js("Fmt.describeGpu({gpu: {perf_level: 'high'}})"), "Leistungsstufe Hoch")
+        self.assertEqual(self.js("Fmt.describeGpu({gpu: {sclk_max: 2300, perf_level: 'auto'}})"),
+                         "GPU max 2300 MHz · Leistungsstufe Automatisch")
+        self.switch_language("en")
+        self.assertEqual(self.js("Fmt.describeGpu({gpu: {perf_level: 'high'}})"), "Performance level High")
+        self.assertEqual(self.js("Fmt.perfLabel('manual')"), "manual")   # set by another program
 
 
 if __name__ == "__main__":

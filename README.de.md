@@ -35,7 +35,7 @@ Version 0.1.0. Entwickelt und getestet auf einem einzigen System (siehe [Geteste
 
 Dieses Projekt pflege ich in meiner Freizeit. Ich antworte und behebe Fehler nach bestem Ermessen, ohne feste Zeiten oder Zusagen. Die Nutzung erfolgt auf eigene Verantwortung. Bitte teste vor dem Einsatz auf einem System, auf das es ankommt.
 
-hwpanel ändert Hardware-Einstellungen (GPU- und CPU-Takt, Power-Limit, Lüfterdrehzahl). Es lehnt Werte über den Treiber-Standardwerten ab, ändert nie die Spannung und sichert den Lüfter mit Schutzregeln und einem Rückfall auf die Treiber-Automatik ab (siehe [Lüftersteuerung](#lüftersteuerung) und [Grenzen und Verhalten](#grenzen-und-verhalten)). Es gibt eine automatische Testsuite auf nachgebauter Hardware, und es läuft auf meinem eigenen Rechner, aber auf anderer Hardware oder mit anderer Konfiguration kann es sich trotzdem unerwartet verhalten. Bitte melde Probleme mit Logs und Systeminformationen (siehe [Support und Mitarbeit](#support-und-mitarbeit)).
+hwpanel ändert Hardware-Einstellungen (GPU- und CPU-Takt, Power-Limit, GPU-Leistungsstufe, Lüfterdrehzahl). Es lehnt Werte über den Treiber-Standardwerten ab, ändert nie die Spannung und sichert den Lüfter mit Schutzregeln und einem Rückfall auf die Treiber-Automatik ab (siehe [Lüftersteuerung](#lüftersteuerung) und [Grenzen und Verhalten](#grenzen-und-verhalten)). Es gibt eine automatische Testsuite auf nachgebauter Hardware, und es läuft auf meinem eigenen Rechner, aber auf anderer Hardware oder mit anderer Konfiguration kann es sich trotzdem unerwartet verhalten. Bitte melde Probleme mit Logs und Systeminformationen (siehe [Support und Mitarbeit](#support-und-mitarbeit)).
 
 ## Voraussetzungen
 
@@ -52,6 +52,7 @@ Andere Grafikkarten (z. B. RDNA 3 und neuer), `amd-pstate`, ältere systemd-Vers
 Die automatischen Tests (auf nachgebauter Hardware) laufen in GitHub Actions auf Python 3.8 und mehreren neueren Versionen bis 3.14.
 Das Arch-Paket (`packaging/arch`) wurde auf diesem System installiert, gestartet und benutzt, auch der Zugriff über die Gruppe `hwpanel`.
 Auf diesem System wurde der Lüfter-Rückfall auf Automatik auch live ausprobiert, nach einem harten Kill des Daemons und nach dem Einfrieren (systemd-Watchdog); siehe [Diagnose](#diagnose).
+Die GPU-Leistungsstufe wurde auf dieser Karte mit Kernel 7.3 ausprobiert: Profile haben sie zwischen `high` und `auto` umgeschaltet, und ein GPU-Taktlimit wurde zusammen mit `high` unter Last eingehalten, auch wenn es bei gesetztem `high` gesenkt wurde. Im Leerlauf zog die Karte mit `high` rund 38 W und mit `auto` rund 9 W. Dass `high` nach Suspend/Resume erneut gesetzt wird, ist bisher nur auf nachgebauter Hardware getestet.
 
 ## Installation (fish/bash)
 
@@ -105,6 +106,7 @@ hwpanelctl status -w                  # Live-Anzeige
 hwpanelctl info                       # Grenzen, Standardwerte, Profile
 hwpanelctl gpu --sclk 2300            # GPU-Maximaltakt (MHz)
 hwpanelctl gpu --mclk 1000 --power 180
+hwpanelctl gpu --perf-level high      # GPU-Takte oben halten ('auto' gibt sie an den Treiber zurück)
 hwpanelctl cpu --max-mhz 3500 --turbo off --epp power
 hwpanelctl reset [gpu|cpu|fan|all]    # auf Standard
 hwpanelctl fan curve 30:40,50:55,80:90        # eigene Lüfterkurve (°C:%), Sensor edge
@@ -125,8 +127,12 @@ Hinweis zum VRAM-Takt: `--mclk` verwendet den sysfs-Wert (z. B. 1124). LACT zeig
 Ein Profil legt den vollständigen Zustand fest: Alles, was nicht aufgeführt ist, wird auf Standard gesetzt.
 
 - `Standard` (eingebaut; die englische GUI zeigt es als "Default"): alles zurück auf Standard.
-- `Gaming`: GPU und CPU auf Standardtakt, CPU-EPP `performance`.
+- `Gaming`: GPU und CPU auf Standardtakt, CPU-EPP `performance`. Bei einer Neuinstallation mit einer AMD-Karte, die eine Leistungsstufe hat, außerdem GPU-Leistungsstufe `high`.
 - `KI`: GPU-Maximaltakt 2300 MHz, Rest Standard.
+
+Ein Profil kann die Leistungsstufe einer AMD-Karte auf `high` setzen (GUI: "Leistungsstufe" in der GPU-Spalte, Kommandozeile: `--perf-level high`). Wendest du `Standard` oder ein Profil ohne diese Einstellung an, geht sie zurück auf `auto`.
+
+Hast du hwpanel installiert, bevor es diese Einstellung gab, werden deine Profile nicht verändert. Willst du sie in `Gaming` nutzen, bearbeite das Profil in der GUI, wähle "Hoch" und speichere; die übrigen Einstellungen bleiben erhalten. (`hwpanelctl save` ersetzt das ganze Profil durch nur die angegebenen Optionen.) Version 0.1.0 kennt die Einstellung nicht: Sie ignoriert Profile, die sie enthalten, und entfernt diese beim nächsten Speichern oder Löschen eines Profils aus der Datei. Sichere vor einem Zurückgehen eine Kopie von `profiles.json`.
 
 Profile liegen in `/var/lib/hwpanel/profiles.json`. Nach Suspend/Resume werden die zuletzt gesetzten Werte erneut angewendet.
 Die mitgelieferten Profile `Gaming` und `KI` enthalten keine Lüfterkurve (Automatik). Eigene Kurven legst du in der GUI an: Profil bearbeiten, Reiter "Lüfter".
@@ -148,9 +154,12 @@ Die mitgelieferten Profile `Gaming` und `KI` enthalten keine Lüfterkurve (Autom
 
 - Werte über dem Standard werden abgelehnt (GPU-Takt, VRAM-Takt, Power-Limit, CPU-Takt). Spannung wird nie verändert.
 - Nach jedem Schreiben liest der Daemon zurück und meldet Abweichungen als Fehler.
+- GPU-Leistungsstufe (`power_dpm_force_performance_level`): nur `auto` (der Treiber regelt, Standard) und `high` (die Takte werden auf die höchste Stufe gezwungen). `high` ist kein Übertakten und ändert keine Spannung, aber die Karte verbraucht mehr Strom und wird wärmer, auch wenn sie wenig zu tun hat. Die anderen Stufen des Treibers (`low`, `manual`, `profile_*`) werden nicht angeboten. `high` wird erst nach Takt- und Power-Limit geschrieben, und gar nicht, wenn diese nicht gesetzt werden konnten. Ändern sich Takt-Obergrenzen, während die Karte auf `high` steht, schaltet hwpanel für die Änderung auf `auto` und danach zurück.
+- Das aktive Profil wird aus dem tatsächlichen Zustand erkannt, eine von einem anderen Programm geänderte Stufe macht sich also dort bemerkbar. hwpanel schreibt sie nicht ständig zurück; nur nach Suspend/Resume werden die zuletzt gesetzten Werte erneut angewendet.
+- Wird der Daemon beendet (`systemctl stop`, Herunterfahren, Update), setzt er ein selbst gesetztes `high` zurück auf `auto`; Takt- und Power-Limit bleiben stehen. Nach einem Absturz oder harten Kill bleibt die Stufe, bis du ein Profil anwendest oder neu startest. Nach einem Neustart des Rechners ist sie `auto`, sofern nicht das Profil sie setzt, das beim Systemstart angewendet wird.
 - RAM: nur Anzeige.
 - Lüfter: nur über Kurve mit Schutzregeln (siehe oben), nie `pwm1_enable=0` (Lüfter aus/Vollgas wird nicht geschrieben).
-- Konflikte: `lactd` und `power-profiles-daemon` können dieselben Werte ändern.
+- Konflikte: `lactd`, `power-profiles-daemon` und GameMode können dieselben Werte ändern (GameMode kann die Leistungsstufe schreiben, wenn seine GPU-Optimierungen eingeschaltet sind).
 
 ## Bekannte Einschränkungen
 

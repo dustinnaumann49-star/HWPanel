@@ -126,7 +126,8 @@ class TestCliOutput(Base):
     # ---- Output
 
     def test_english_output_has_no_german_text(self):
-        for args in (("status",), ("info",), ("gpu", "--sclk", "2300"), ("cpu", "--turbo", "off"),
+        for args in (("status",), ("info",), ("gpu", "--sclk", "2300"), ("gpu", "--perf-level", "high"),
+                     ("cpu", "--turbo", "off"),
                      ("fan", "curve", "30:40,50:55,80:90"), ("status",), ("fan", "auto"),
                      ("apply", "KI"), ("profiles",), ("autostart",), ("autostart", "KI"), ("autostart", "none"),
                      ("reset", "all")):
@@ -210,6 +211,38 @@ class TestCliOutput(Base):
         i18n.set_language("en")
         self.assertEqual([hwpanelctl.fan_mode_text(c) for c in ("manual", "automatic", "off")], ["manual", "automatic", "off"])
 
+    def test_performance_level_can_be_set_and_is_shown(self):
+        from test_hwpaneld import PERF
+        rc, out = self.cli("en", "gpu", "--perf-level", "high")
+        self.assertEqual((rc, self.io.files[PERF]), (0, "high"), out)
+        self.assertIn("power 210 W, performance level high\n", out)
+        self.assertIn("performance level high\n", self.cli("en", "status")[1])
+        self.assertIn("Leistungsstufe high\n", self.cli("de", "status")[1])
+        rc, out = self.cli("en", "gpu", "--perf-level", "auto")
+        self.assertEqual((rc, self.io.files[PERF]), (0, "auto"), out)
+
+    def test_performance_level_is_saved_in_a_profile(self):
+        rc, out = self.cli("en", "save", "Fast", "--perf-level", "high")
+        self.assertEqual(rc, 0, out)
+        self.assertEqual(self.hw.profiles["Fast"]["gpu"], {"perf_level": "high"})
+
+    def test_info_lists_the_performance_levels(self):
+        self.assertIn("      Performance levels: auto, high\n", self.cli("en", "info")[1])
+        self.assertIn("      Leistungsstufen: auto, high\n", self.cli("de", "info")[1])
+
+    def test_without_support_no_performance_level_is_shown(self):
+        from test_hwpaneld import PERF
+        self.io.files.pop(PERF)
+        for cmd in ("status", "info"):
+            self.assertNotIn("erformance level", self.cli("en", cmd)[1], cmd)
+        self.assertEqual(self.cli("en", "gpu", "--perf-level", "high"), (1, "Error: perf_level: not supported\n"))
+
+    def test_other_performance_levels_are_refused(self):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            self.assertEqual(self.exit_text("en", "gpu", "--perf-level", "manual"), 2)
+        self.assertIn("--perf-level", err.getvalue())
+
     def test_results_from_an_older_daemon_without_templates(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
@@ -243,6 +276,7 @@ class TestCliOutput(Base):
                     contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
                 hwpanelctl.main()
             self.assertIn(gpu_help, out.getvalue(), lang)
+            self.assertIn("--perf-level {auto,high}", out.getvalue(), lang)
 
     def test_english_help_has_no_german_text(self):
         for args in ([], ["status"], ["gpu"], ["cpu"], ["fan"], ["save"], ["autostart"], ["apply"]):

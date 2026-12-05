@@ -32,6 +32,7 @@ function describeGpu(p) {
     if (g.sclk_max !== undefined) parts.push(qsTr("GPU max %1 MHz").arg(g.sclk_max))
     if (g.mclk_max !== undefined) parts.push(qsTr("VRAM max %1 MHz").arg(g.mclk_max))
     if (g.power_cap_w !== undefined) parts.push(qsTr("Power %1 W").arg(g.power_cap_w))
+    if (g.perf_level !== undefined) parts.push(qsTr("Performance level %1").arg(perfLabel(g.perf_level)))
     return parts.length ? parts.join(" · ") : qsTr("GPU: default")
 }
 
@@ -44,7 +45,19 @@ function describeCpu(p) {
     return parts.length ? parts.join(" · ") : qsTr("CPU: default")
 }
 
-// Explanations for choice values on hover (kind: "epp", "governor" or "sensor").
+// Display name of a GPU performance level; a level set by another program is shown as it is
+function perfLabel(level) {
+    if (level === "auto") return qsTr("Automatic")
+    if (level === "high") return qsTr("High")
+    return level
+}
+
+// Text on a choice button: the value itself, except for the performance level
+function optionLabel(kind, value) {
+    return kind === "perf" ? perfLabel(value) : value
+}
+
+// Explanations for choice values on hover (kind: "epp", "governor", "sensor" or "perf").
 // Empty text if the value is unknown: then the UI shows nothing.
 // Every text appears as qsTr() in the call, so that it is re-evaluated on a language change.
 function eppHint(value) {
@@ -70,6 +83,14 @@ function governorHint(value) {
     return ""
 }
 
+function perfHint(value) {
+    switch (value) {
+    case "auto": return qsTr("<b>Automatic.</b> The driver raises and lowers the clocks as needed. This is the default.")
+    case "high": return qsTr("<b>High.</b> Forces the clocks to the highest level. Can help against stutter in games, but increases power draw and heat.")
+    }
+    return ""
+}
+
 function sensorHint(value) {
     switch (value) {
     case "edge": return qsTr("<b>Edge.</b> Temperature at the edge of the GPU chip, the value most programs show as the GPU temperature. Rises more slowly than junction.")
@@ -88,6 +109,7 @@ function optionHint(kind, value, driver) {
     if (kind === "epp") return eppHint(value)
     if (kind === "governor") return governorHint(value)
     if (kind === "sensor") return sensorHint(value)
+    if (kind === "perf") return perfHint(value)
     return ""
 }
 
