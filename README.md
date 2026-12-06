@@ -4,6 +4,8 @@
 
 [![Tests](https://github.com/dustinnaumann49-star/HWPanel/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/dustinnaumann49-star/HWPanel/actions/workflows/tests.yml)
 
+> **Away notice:** From 4 January 2027 I will be away for about four weeks, probably until early February. During that time I cannot answer issues, pull requests or security reports. I will get back to you after my return.
+
 Monitoring, clock limits and fan curves for AMD GPUs (amdgpu) and CPUs (cpufreq/intel_pstate) on Linux. No overclocking:
 all upper limits are the driver defaults, read when the daemon starts for the first time.
 

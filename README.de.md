@@ -4,6 +4,8 @@
 
 [![Tests](https://github.com/dustinnaumann49-star/HWPanel/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/dustinnaumann49-star/HWPanel/actions/workflows/tests.yml)
 
+> **Abwesenheitshinweis:** Ab dem 4. Januar 2027 bin ich etwa vier Wochen nicht da, voraussichtlich bis Anfang Februar. In dieser Zeit kann ich nicht auf Issues, Pull Requests oder Sicherheitsmeldungen antworten. Ich melde mich nach meiner Rückkehr.
+
 Überwachung, Taktbegrenzung und Lüfterkurven für AMD-GPU (amdgpu) und CPU (cpufreq/intel_pstate) unter Linux. Kein Übertakten:
 Alle Obergrenzen sind die Treiber-Standardwerte, die beim ersten Start des Daemons ermittelt werden.
 
